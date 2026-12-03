@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>NIGHT DEPTH JAPAN V1.0｜全国水深ブラウザー（航海用不可）</title>
+<title>NIGHT DEPTH JAPAN V1.1｜全国水深ブラウザー（航海用不可）</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   html,body{margin:0;padding:0;height:100%;font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#0b1c2c;color:#eef4f8;}
@@ -23,11 +23,13 @@
   #layerbar{position:absolute;left:8px;top:56px;z-index:1000;display:flex;flex-direction:column;gap:6px;}
   #tileerr{position:absolute;left:50%;transform:translateX(-50%);top:52px;z-index:1100;background:#7a2415;color:#ffe9e2;font-size:12px;padding:5px 10px;border-radius:6px;display:none;max-width:92vw;text-align:center;}
   .leaflet-container{font:inherit;}
+  .clabel{background:rgba(8,30,48,.78);color:#eaf4fb;border:1px solid rgba(160,205,240,.65);border-radius:4px;font-size:10px;font-weight:700;padding:0 4px;line-height:16px;white-space:nowrap;}
+  .clabel-shallow{background:rgba(90,32,4,.85);border-color:#ffb27a;color:#ffe3c8;}
 </style>
 </head>
 <body>
 <header>
-  <div class="title">NIGHT DEPTH JAPAN V1.0</div>
+  <div class="title">NIGHT DEPTH JAPAN V1.1</div>
   <div class="warn">航海・安全判断用ではありません</div>
   <div class="spacer"></div>
   <button class="btn" id="btn-japan">全国</button>
@@ -36,6 +38,7 @@
 <div id="tileerr"></div>
 <div id="layerbar">
   <button class="btn on" id="btn-gebco">水深レイヤー ON</button>
+  <button class="btn on" id="btn-contour">等深線 ON</button>
   <button class="btn" id="btn-base">背景：標準地図</button>
 </div>
 <div id="toolbar">
@@ -86,6 +89,78 @@ function tidLabel(code){
   if (c >= 70 && c <= 79) return "種別詳細が限られる実測系格子";
   return "その他の区分（TID " + c + "）";
 }
+
+// 等深線（GMRTグリッドから生成した格子補間の線。海図の等深線ではない）
+function depthColor(d){
+  if (d <= 2) return "#ff5252";
+  if (d <= 5) return "#ff9800";
+  if (d <= 10) return "#ffc107";
+  if (d <= 20) return "#26c6da";
+  if (d <= 30) return "#29b6f6";
+  if (d <= 50) return "#42a5f5";
+  if (d <= 100) return "#5c6bc0";
+  if (d <= 200) return "#3949ab";
+  if (d <= 500) return "#303f9f";
+  if (d <= 1000) return "#283593";
+  if (d <= 2000) return "#1a237e";
+  return "#0d1442";
+}
+var contourGroup = L.layerGroup().addTo(map);
+var japanContours = null, wakasaContours = null;
+var japanLabels = L.layerGroup(), wakasaLabels = L.layerGroup();
+function buildContours(fc){
+  return L.geoJSON(fc, {style: function(f){
+    var d = f.properties.depth;
+    return {color: depthColor(d), weight: d <= 10 ? 2.2 : 1.3, opacity: 0.95};
+  }, onEachFeature: function(f, layer){
+    layer.bindTooltip("等深線 " + f.properties.depth + " m（格子からの補間計算線）", {sticky:true});
+  }});
+}
+function buildLabels(fc, shallowClass){
+  var best = {};
+  fc.features.forEach(function(f){
+    var d = f.properties.depth, n = f.geometry.coordinates.length;
+    if (!best[d] || best[d].n < n) best[d] = {n:n, coords:f.geometry.coordinates};
+  });
+  var group = L.layerGroup();
+  Object.keys(best).forEach(function(d){
+    var cs = best[d].coords, mid = cs[Math.floor(cs.length/2)];
+    var cls = "clabel" + (parseInt(d,10) <= 10 ? " clabel-shallow" : "");
+    group.addLayer(L.marker([mid[1], mid[0]], {interactive:false,
+      icon: L.divIcon({className:"", html:'<span class="' + cls + '">' + d + "m</span>", iconSize:null})}));
+  });
+  return group;
+}
+function refreshContourVisibility(){
+  var z = map.getZoom();
+  if (japanContours){
+    var showJ = z <= 11;
+    if (showJ && !contourGroup.hasLayer(japanContours)) contourGroup.addLayer(japanContours);
+    if (!showJ && contourGroup.hasLayer(japanContours)) contourGroup.removeLayer(japanContours);
+    if (showJ && !contourGroup.hasLayer(japanLabels)) contourGroup.addLayer(japanLabels);
+    if (!showJ && contourGroup.hasLayer(japanLabels)) contourGroup.removeLayer(japanLabels);
+  }
+  if (wakasaContours){
+    var showW = z >= 9;
+    if (showW && !contourGroup.hasLayer(wakasaContours)) contourGroup.addLayer(wakasaContours);
+    if (!showW && contourGroup.hasLayer(wakasaContours)) contourGroup.removeLayer(wakasaContours);
+    if (showW && !contourGroup.hasLayer(wakasaLabels)) contourGroup.addLayer(wakasaLabels);
+    if (!showW && contourGroup.hasLayer(wakasaLabels)) contourGroup.removeLayer(wakasaLabels);
+  }
+}
+fetch("contours_japan.geojson").then(function(r){ return r.json(); }).then(function(fc){
+  japanContours = buildContours(fc); japanLabels = buildLabels(fc, false); refreshContourVisibility();
+}).catch(function(){});
+fetch("contours_wakasa.geojson").then(function(r){ return r.json(); }).then(function(fc){
+  wakasaContours = buildContours(fc); wakasaLabels = buildLabels(fc, true); refreshContourVisibility();
+}).catch(function(){});
+map.on("zoomend", refreshContourVisibility);
+var contourOn = true;
+document.getElementById("btn-contour").addEventListener("click", function(){
+  contourOn = !contourOn;
+  if (contourOn){ contourGroup.addTo(map); refreshContourVisibility(); this.textContent = "等深線 ON"; this.classList.add("on"); }
+  else { map.removeLayer(contourGroup); this.textContent = "等深線 OFF"; this.classList.remove("on"); }
+});
 
 var marker = null;
 var pMain = document.getElementById("p-main");
@@ -146,7 +221,7 @@ document.getElementById("btn-base").addEventListener("click", function(){
 });
 document.getElementById("btn-info").addEventListener("click", function(){
   pMain.textContent = "出典・注意";
-  pSub.textContent = "水深データ：GEBCO（General Bathymetric Chart of the Oceans）Grid を WMS（wms.gebco.net）経由で表示・照会。GEBCO_LATEST 系レイヤー（GEBCO_2026 Grid 系）。利用条件：GEBCOのデータは出典明示のうえ利用可能と公表されていますが、航海用ではありません。背景地図：国土地理院タイル（出典明示で利用）。本アプリの水深は約450m格子の値で、港内・岸際の浅瀬詳細（実測点・詳細等深線）は含まれません。取得できない地点は欠測として表示し、架空の水深は出しません。";
+  pSub.textContent = "水深レイヤー・地点照会：GEBCO Grid を WMS（wms.gebco.net、GEBCO_LATEST 系＝GEBCO_2026 Grid 系）経由で表示・照会。約450m格子の値です。等深線：GMRT（Global Multi-Resolution Topography）グリッドから本アプリ用に生成した補間計算線です（全国＝約4km格子から 50/100/200/500/1000/2000/4000m、若狭湾＝約100m格子相当から 2/5/10/20/30/50/100/200m）。海図の等深線ではなく、格子の精度を超える浅瀬の形状は表しません。GEBCO・GMRT とも出典明示で利用可能と公表されていますが、航海用ではありません。背景地図：国土地理院タイル。取得できない地点は欠測として表示し、架空の水深は出しません。";
 });
 })();
 </script>
