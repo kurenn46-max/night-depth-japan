@@ -23,7 +23,7 @@
   #layerbar{position:absolute;left:8px;top:132px;z-index:1000;display:flex;flex-direction:column;gap:6px;}
   #tileerr{position:absolute;left:50%;transform:translateX(-50%);top:52px;z-index:1100;background:#7a2415;color:#ffe9e2;font-size:12px;padding:5px 10px;border-radius:6px;display:none;max-width:92vw;text-align:center;}
   .leaflet-container{font:inherit;}
-  .clabel{background:rgba(8,30,48,.85);color:#eaf4fb;border:1px solid rgba(160,205,240,.8);border-radius:4px;font-size:12px;font-weight:700;padding:1px 5px;line-height:17px;white-space:nowrap;}
+  .clabel{background:rgba(8,30,48,.88);color:#eaf4fb;border:1px solid rgba(160,205,240,.8);border-radius:4px;font-size:12px;font-weight:700;padding:1px 5px;line-height:17px;white-space:nowrap;box-shadow:0 0 0 2px rgba(255,255,255,.8);}
   .clabel-shallow{background:rgba(90,32,4,.9);border-color:#ffb27a;color:#ffe3c8;}
   #map.lz2 .clabel{font-size:13px;line-height:19px;}
   #map.lz3 .clabel{font-size:15px;line-height:22px;padding:2px 7px;}
@@ -158,47 +158,65 @@ function registerSet(name, fc, minZ, maxZ){
   restyleContours();
   rebuildLabels();
 }
-// ラベルは画面内の線に沿って等間隔に置き直す（固定位置だと拡大時に画面外・重なりになるため）
+// ラベルは画面内の各線に沿って繰り返し置く（海図方式）。短い線にも最低1つ。
+// 浅い線を優先して配置し、近すぎる候補は間引く（同一水深の近接重複は必ず避ける）。
 var labelTimer = null;
+var DEPTH_ORDER = [2,5,10,20,30,50,100,200,500,1000,2000,4000];
 function rebuildLabels(){
   if (!allLabels) return;
   allLabels.clearLayers();
   if (!contourOn) return;
   var z = map.getZoom();
   var bounds = map.getBounds().pad(0.05);
-  var placed = [];
-  var count = 0;
-  Object.keys(sets).forEach(function(name){
+  var cands = [];
+  ["wakasa","coast","deep"].forEach(function(name){
     var s = sets[name];
+    if (!s) return;
     if (z < s.minZ || z > s.maxZ) return;
     if (z < 9 && name !== "deep") return;
     s.features.forEach(function(f){
-      if (count > 140) return;
       var b = f.bbox;
       if (b[2] < bounds.getWest() || b[0] > bounds.getEast() || b[3] < bounds.getSouth() || b[1] > bounds.getNorth()) return;
-      // 線をピクセル距離で歩き、約280pxごとに候補点を取る
       var pts = f.coords.map(function(c){ return map.latLngToLayerPoint([c[1], c[0]]); });
-      var acc = 0, nextAt = 140;
-      for (var i = 1; i < pts.length; i++){
-        acc += pts[i].distanceTo(pts[i-1]);
-        if (acc >= nextAt){
-          nextAt = acc + 280;
-          var p = pts[i];
-          var ok = true;
-          for (var j = 0; j < placed.length; j++){
-            if (Math.abs(placed[j].x - p.x) < 78 && Math.abs(placed[j].y - p.y) < 40){ ok = false; break; }
-          }
-          if (ok){
-            placed.push(p);
-            count++;
-            var c = f.coords[i];
-            var cls = "clabel" + (f.depth <= 10 ? " clabel-shallow" : "");
-            allLabels.addLayer(L.marker([c[1], c[0]], {interactive:false,
-              icon: L.divIcon({className:"", html:'<span class="' + cls + '">' + f.depth + "m</span>", iconSize:null})}));
-          }
-        }
+      var cum = [0];
+      for (var i = 1; i < pts.length; i++) cum.push(cum[i-1] + pts[i].distanceTo(pts[i-1]));
+      var total = cum[cum.length-1];
+      if (total < 34) return;
+      var n = Math.max(1, Math.round(total / 260));
+      for (var k = 0; k < n; k++){
+        var target = total * (k + 0.5) / n;
+        var j = 1;
+        while (j < cum.length - 1 && cum[j] < target) j++;
+        var segLen = (cum[j] - cum[j-1]) || 1;
+        var t = (target - cum[j-1]) / segLen;
+        var px = pts[j-1].x + (pts[j].x - pts[j-1].x) * t;
+        var py = pts[j-1].y + (pts[j].y - pts[j-1].y) * t;
+        var ll = map.layerPointToLatLng([px, py]);
+        cands.push({lat: ll.lat, lng: ll.lng, x: px, y: py, depth: f.depth, first: k === 0,
+                    prio: DEPTH_ORDER.indexOf(f.depth)});
       }
     });
+  });
+  cands.sort(function(a, b2){ return (a.prio - b2.prio) || ((b2.first?1:0) - (a.first?1:0)); });
+  var placed = [];
+  var count = 0;
+  cands.forEach(function(c){
+    if (count > 220) return;
+    var blocked = false, sameDepthNear = false;
+    for (var j = 0; j < placed.length; j++){
+      var dx = Math.abs(placed[j].x - c.x), dy = Math.abs(placed[j].y - c.y);
+      if (dx < 74 && dy < 38){
+        blocked = true;
+        if (placed[j].depth === c.depth && dx < 48 && dy < 26) sameDepthNear = true;
+      }
+    }
+    if (blocked && !(c.first && !sameDepthNear)) return;
+    if (blocked && sameDepthNear) return;
+    placed.push(c);
+    count++;
+    var cls = "clabel" + (c.depth <= 10 ? " clabel-shallow" : "");
+    allLabels.addLayer(L.marker([c.lat, c.lng], {interactive:false,
+      icon: L.divIcon({className:"", html:'<span class="' + cls + '">' + c.depth + "m</span>", iconSize:null})}));
   });
 }
 function rebuildLabelsSoon(){
