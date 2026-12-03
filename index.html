@@ -80,9 +80,10 @@ function tidLabel(code){
   if (code === null || code === undefined || code === "") return "種別不明";
   var c = parseInt(code, 10);
   if (c === 0) return "陸地セル";
-  if (c >= 10 && c <= 19) return "実測系データに基づく格子";
-  if (c >= 40 && c <= 49) return "衛星重力等からの推定・補間を含む格子";
-  if (c >= 70 && c <= 79) return "既存格子・編纂データに基づく格子";
+  if (c === 10) return "補間による格子";
+  if (c >= 11 && c <= 19) return "実測データに基づく格子";
+  if (c >= 40 && c <= 49) return "補間による格子（衛星重力・既存格子等の利用を含む）";
+  if (c >= 70 && c <= 79) return "種別詳細が限られる実測系格子";
   return "その他の区分（TID " + c + "）";
 }
 
