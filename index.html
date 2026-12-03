@@ -130,7 +130,7 @@ function buildSet(fc){
     layer.bindTooltip("等深線 " + f.properties.depth + " m（格子からの補間計算線）", {sticky:true});
   }});
   var group = L.layerGroup([halo, main]);
-  return {group: group, main: main, halo: halo, labels: buildLabels(fc)};
+  return {group: group, main: main, halo: halo};
 }
 function restyleContours(){
   var z = map.getZoom();
@@ -143,29 +143,67 @@ function restyleContours(){
   el.classList.remove("lz1","lz2","lz3");
   el.classList.add(z >= 12 ? "lz3" : (z >= 10 ? "lz2" : "lz1"));
 }
+var allLabels = L.layerGroup();
+contourGroup.addLayer(allLabels);
 function registerSet(name, fc, minZ, maxZ){
   var b = buildSet(fc);
-  sets[name] = {group: b.group, main: b.main, halo: b.halo, labels: b.labels, minZ: minZ, maxZ: maxZ};
+  var feats = fc.features.map(function(f){
+    var cs = f.geometry.coordinates;
+    var xs = cs.map(function(c){ return c[0]; }), ys = cs.map(function(c){ return c[1]; });
+    return {depth: f.properties.depth, coords: cs,
+            bbox: [Math.min.apply(null,xs), Math.min.apply(null,ys), Math.max.apply(null,xs), Math.max.apply(null,ys)]};
+  });
+  sets[name] = {group: b.group, main: b.main, halo: b.halo, features: feats, minZ: minZ, maxZ: maxZ};
   refreshContourVisibility();
   restyleContours();
+  rebuildLabels();
 }
-function buildLabels(fc){
-  var byDepth = {};
-  fc.features.forEach(function(f){
-    var d = f.properties.depth;
-    (byDepth[d] = byDepth[d] || []).push(f.geometry.coordinates);
-  });
-  var group = L.layerGroup();
-  Object.keys(byDepth).forEach(function(d){
-    var lines = byDepth[d].sort(function(a,b){ return b.length - a.length; }).slice(0, 3);
-    lines.forEach(function(cs){
-      var mid = cs[Math.floor(cs.length/2)];
-      var cls = "clabel" + (parseInt(d,10) <= 10 ? " clabel-shallow" : "");
-      group.addLayer(L.marker([mid[1], mid[0]], {interactive:false,
-        icon: L.divIcon({className:"", html:'<span class="' + cls + '">' + d + "m</span>", iconSize:null})}));
+// ラベルは画面内の線に沿って等間隔に置き直す（固定位置だと拡大時に画面外・重なりになるため）
+var labelTimer = null;
+function rebuildLabels(){
+  if (!allLabels) return;
+  allLabels.clearLayers();
+  if (!contourOn) return;
+  var z = map.getZoom();
+  var bounds = map.getBounds().pad(0.05);
+  var placed = [];
+  var count = 0;
+  Object.keys(sets).forEach(function(name){
+    var s = sets[name];
+    if (z < s.minZ || z > s.maxZ) return;
+    if (z < 9 && name !== "deep") return;
+    s.features.forEach(function(f){
+      if (count > 140) return;
+      var b = f.bbox;
+      if (b[2] < bounds.getWest() || b[0] > bounds.getEast() || b[3] < bounds.getSouth() || b[1] > bounds.getNorth()) return;
+      // 線をピクセル距離で歩き、約280pxごとに候補点を取る
+      var pts = f.coords.map(function(c){ return map.latLngToLayerPoint([c[1], c[0]]); });
+      var acc = 0, nextAt = 140;
+      for (var i = 1; i < pts.length; i++){
+        acc += pts[i].distanceTo(pts[i-1]);
+        if (acc >= nextAt){
+          nextAt = acc + 280;
+          var p = pts[i];
+          var ok = true;
+          for (var j = 0; j < placed.length; j++){
+            if (Math.abs(placed[j].x - p.x) < 78 && Math.abs(placed[j].y - p.y) < 40){ ok = false; break; }
+          }
+          if (ok){
+            placed.push(p);
+            count++;
+            var c = f.coords[i];
+            var cls = "clabel" + (f.depth <= 10 ? " clabel-shallow" : "");
+            allLabels.addLayer(L.marker([c[1], c[0]], {interactive:false,
+              icon: L.divIcon({className:"", html:'<span class="' + cls + '">' + f.depth + "m</span>", iconSize:null})}));
+          }
+        }
+      }
     });
   });
-  return group;
+}
+function rebuildLabelsSoon(){
+  if (labelTimer) clearTimeout(labelTimer);
+  labelTimer = setTimeout(rebuildLabels, 160);
 }
 function refreshContourVisibility(){
   var z = map.getZoom();
@@ -174,8 +212,6 @@ function refreshContourVisibility(){
     var show = z >= s.minZ && z <= s.maxZ;
     if (show && !contourGroup.hasLayer(s.group)) contourGroup.addLayer(s.group);
     if (!show && contourGroup.hasLayer(s.group)) contourGroup.removeLayer(s.group);
-    if (show && !contourGroup.hasLayer(s.labels)) contourGroup.addLayer(s.labels);
-    if (!show && contourGroup.hasLayer(s.labels)) contourGroup.removeLayer(s.labels);
   });
 }
 function loadSet(name, url, minZ, maxZ){
@@ -184,11 +220,12 @@ function loadSet(name, url, minZ, maxZ){
 loadSet("deep", "contours_deep.geojson", 0, 11);        // 500-4000m（約4km格子）
 loadSet("coast", "contours_coast2.geojson", 7, 99);     // 2-200m 全国沿岸（約200m格子）
 loadSet("wakasa", "contours_wakasa.geojson", 9, 99);    // 2-200m 若狭湾（約100m格子）
-map.on("zoomend", function(){ refreshContourVisibility(); restyleContours(); });
+map.on("zoomend", function(){ refreshContourVisibility(); restyleContours(); rebuildLabelsSoon(); });
+map.on("moveend", rebuildLabelsSoon);
 var contourOn = true;
 document.getElementById("btn-contour").addEventListener("click", function(){
   contourOn = !contourOn;
-  if (contourOn){ contourGroup.addTo(map); refreshContourVisibility(); this.textContent = "等深線 ON"; this.classList.add("on"); }
+  if (contourOn){ contourGroup.addTo(map); refreshContourVisibility(); rebuildLabels(); this.textContent = "等深線 ON"; this.classList.add("on"); }
   else { map.removeLayer(contourGroup); this.textContent = "等深線 OFF"; this.classList.remove("on"); }
 });
 
