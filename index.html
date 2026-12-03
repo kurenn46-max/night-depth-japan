@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>NIGHT DEPTH JAPAN V1.1｜全国水深ブラウザー（航海用不可）</title>
+<title>NIGHT DEPTH JAPAN V1.2｜全国水深ブラウザー（航海用不可）</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   html,body{margin:0;padding:0;height:100%;font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#0b1c2c;color:#eef4f8;}
@@ -29,7 +29,7 @@
 </head>
 <body>
 <header>
-  <div class="title">NIGHT DEPTH JAPAN V1.1</div>
+  <div class="title">NIGHT DEPTH JAPAN V1.2</div>
   <div class="warn">航海・安全判断用ではありません</div>
   <div class="spacer"></div>
   <button class="btn" id="btn-japan">全国</button>
@@ -64,7 +64,7 @@ var baseIsPhoto = false;
 gsiStd.addTo(map);
 
 // GEBCO 水深レイヤー（陰影付き標高）
-var gebco = L.tileLayer.wms(WMS, {layers:"GEBCO_LATEST", format:"image/png", transparent:true, opacity:0.82, version:"1.3.0", attribution:"GEBCO"});
+var gebco = L.tileLayer.wms(WMS, {layers:"GEBCO_LATEST", format:"image/png", transparent:true, opacity:0.72, version:"1.3.0", attribution:"GEBCO"});
 gebco.addTo(map);
 
 var tileErrCount = 0, tileErrTimer = null;
@@ -106,8 +106,11 @@ function depthColor(d){
   return "#0d1442";
 }
 var contourGroup = L.layerGroup().addTo(map);
-var japanContours = null, wakasaContours = null;
-var japanLabels = L.layerGroup(), wakasaLabels = L.layerGroup();
+var sets = {};  // name -> {lines, labels, minZ, maxZ}
+function registerSet(name, fc, minZ, maxZ){
+  sets[name] = {lines: buildContours(fc), labels: buildLabels(fc), minZ: minZ, maxZ: maxZ};
+  refreshContourVisibility();
+}
 function buildContours(fc){
   return L.geoJSON(fc, {style: function(f){
     var d = f.properties.depth;
@@ -116,7 +119,7 @@ function buildContours(fc){
     layer.bindTooltip("等深線 " + f.properties.depth + " m（格子からの補間計算線）", {sticky:true});
   }});
 }
-function buildLabels(fc, shallowClass){
+function buildLabels(fc){
   var best = {};
   fc.features.forEach(function(f){
     var d = f.properties.depth, n = f.geometry.coordinates.length;
@@ -133,27 +136,22 @@ function buildLabels(fc, shallowClass){
 }
 function refreshContourVisibility(){
   var z = map.getZoom();
-  if (japanContours){
-    var showJ = z <= 11;
-    if (showJ && !contourGroup.hasLayer(japanContours)) contourGroup.addLayer(japanContours);
-    if (!showJ && contourGroup.hasLayer(japanContours)) contourGroup.removeLayer(japanContours);
-    if (showJ && !contourGroup.hasLayer(japanLabels)) contourGroup.addLayer(japanLabels);
-    if (!showJ && contourGroup.hasLayer(japanLabels)) contourGroup.removeLayer(japanLabels);
-  }
-  if (wakasaContours){
-    var showW = z >= 9;
-    if (showW && !contourGroup.hasLayer(wakasaContours)) contourGroup.addLayer(wakasaContours);
-    if (!showW && contourGroup.hasLayer(wakasaContours)) contourGroup.removeLayer(wakasaContours);
-    if (showW && !contourGroup.hasLayer(wakasaLabels)) contourGroup.addLayer(wakasaLabels);
-    if (!showW && contourGroup.hasLayer(wakasaLabels)) contourGroup.removeLayer(wakasaLabels);
-  }
+  Object.keys(sets).forEach(function(name){
+    var s = sets[name];
+    var show = z >= s.minZ && z <= s.maxZ;
+    if (show && !contourGroup.hasLayer(s.lines)) contourGroup.addLayer(s.lines);
+    if (!show && contourGroup.hasLayer(s.lines)) contourGroup.removeLayer(s.lines);
+    if (show && !contourGroup.hasLayer(s.labels)) contourGroup.addLayer(s.labels);
+    if (!show && contourGroup.hasLayer(s.labels)) contourGroup.removeLayer(s.labels);
+  });
 }
-fetch("contours_japan.geojson").then(function(r){ return r.json(); }).then(function(fc){
-  japanContours = buildContours(fc); japanLabels = buildLabels(fc, false); refreshContourVisibility();
-}).catch(function(){});
-fetch("contours_wakasa.geojson").then(function(r){ return r.json(); }).then(function(fc){
-  wakasaContours = buildContours(fc); wakasaLabels = buildLabels(fc, true); refreshContourVisibility();
-}).catch(function(){});
+function loadSet(name, url, minZ, maxZ){
+  fetch(url).then(function(r){ return r.json(); }).then(function(fc){ registerSet(name, fc, minZ, maxZ); }).catch(function(){});
+}
+loadSet("deep", "contours_deep.geojson", 0, 11);        // 500-4000m（約4km格子）
+loadSet("coast", "contours_coast.geojson", 7, 99);      // 5-200m 全国沿岸（約800m格子）
+loadSet("priority", "contours_priority.geojson", 8, 99); // 5-200m 山陰〜北陸（約200m格子）
+loadSet("wakasa", "contours_wakasa.geojson", 9, 99);    // 2-200m 若狭湾（約100m格子）
 map.on("zoomend", refreshContourVisibility);
 var contourOn = true;
 document.getElementById("btn-contour").addEventListener("click", function(){
@@ -221,7 +219,7 @@ document.getElementById("btn-base").addEventListener("click", function(){
 });
 document.getElementById("btn-info").addEventListener("click", function(){
   pMain.textContent = "出典・注意";
-  pSub.textContent = "水深レイヤー・地点照会：GEBCO Grid を WMS（wms.gebco.net、GEBCO_LATEST 系＝GEBCO_2026 Grid 系）経由で表示・照会。約450m格子の値です。等深線：GMRT（Global Multi-Resolution Topography）グリッドから本アプリ用に生成した補間計算線です（全国＝約4km格子から 50/100/200/500/1000/2000/4000m、若狭湾＝約100m格子相当から 2/5/10/20/30/50/100/200m）。海図の等深線ではなく、格子の精度を超える浅瀬の形状は表しません。GEBCO・GMRT とも出典明示で利用可能と公表されていますが、航海用ではありません。背景地図：国土地理院タイル。取得できない地点は欠測として表示し、架空の水深は出しません。";
+  pSub.textContent = "水深レイヤー・地点照会：GEBCO Grid を WMS（wms.gebco.net、GEBCO_LATEST 系＝GEBCO_2026 Grid 系）経由で表示・照会。元データが約450m格子のため、拡大すると海の色塗りは柔らかく（ぼんやり）見えます。等深線：GMRT（Global Multi-Resolution Topography）グリッドから生成した補間計算線で、地域で精度が違います（深海 500〜4000m＝約4km格子、全国沿岸 5〜200m＝約800m格子、山陰〜北陸の重点海域 5〜200m＝約200m格子、若狭湾 2〜200m＝約100m格子）。海図の等深線ではなく、格子の精度を超える浅瀬の形状は表しません。GEBCO・GMRT とも出典明示で利用可能と公表されていますが、航海用ではありません。背景地図：国土地理院タイル。取得できない地点は欠測として表示し、架空の水深は出しません。";
 });
 })();
 </script>
