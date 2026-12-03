@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>NIGHT DEPTH JAPAN V1.0｜全国水深ブラウザー（航海用不可）</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html,body{margin:0;padding:0;height:100%;font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#0b1c2c;color:#eef4f8;}
+  #map{position:absolute;inset:0;top:46px;bottom:118px;background:#9db8c6;}
+  header{position:absolute;top:0;left:0;right:0;height:46px;background:#0b1c2c;display:flex;align-items:center;gap:8px;padding:0 10px;z-index:1000;}
+  header .title{font-size:15px;font-weight:700;letter-spacing:.02em;white-space:nowrap;}
+  header .warn{font-size:10px;color:#ffd479;border:1px solid #ffd479;border-radius:4px;padding:1px 5px;white-space:nowrap;}
+  header .spacer{flex:1;}
+  .btn{background:#16405e;color:#eef4f8;border:1px solid #2c648c;border-radius:8px;font-size:13px;padding:7px 10px;cursor:pointer;white-space:nowrap;}
+  .btn:active{background:#1f567e;}
+  .btn.on{background:#2c7fb8;border-color:#57a7dd;}
+  #panel{position:absolute;left:0;right:0;bottom:0;height:118px;background:#0e2438;z-index:1000;padding:8px 12px;box-sizing:border-box;overflow-y:auto;}
+  #panel .main{font-size:17px;font-weight:700;}
+  #panel .sub{font-size:11.5px;color:#b9cfdd;line-height:1.55;margin-top:3px;}
+  #panel .err{color:#ff9d8a;font-weight:700;}
+  #toolbar{position:absolute;right:8px;top:56px;z-index:1000;display:flex;flex-direction:column;gap:6px;}
+  #layerbar{position:absolute;left:8px;top:56px;z-index:1000;display:flex;flex-direction:column;gap:6px;}
+  #tileerr{position:absolute;left:50%;transform:translateX(-50%);top:52px;z-index:1100;background:#7a2415;color:#ffe9e2;font-size:12px;padding:5px 10px;border-radius:6px;display:none;max-width:92vw;text-align:center;}
+  .leaflet-container{font:inherit;}
+</style>
+</head>
+<body>
+<header>
+  <div class="title">NIGHT DEPTH JAPAN V1.0</div>
+  <div class="warn">航海・安全判断用ではありません</div>
+  <div class="spacer"></div>
+  <button class="btn" id="btn-japan">全国</button>
+  <button class="btn" id="btn-wakasa">若狭湾</button>
+</header>
+<div id="tileerr"></div>
+<div id="layerbar">
+  <button class="btn on" id="btn-gebco">水深レイヤー ON</button>
+  <button class="btn" id="btn-base">背景：標準地図</button>
+</div>
+<div id="toolbar">
+  <button class="btn" id="btn-info">出典・注意</button>
+</div>
+<div id="map"></div>
+<div id="panel">
+  <div class="main" id="p-main">地図をタップすると、その地点の水深（GEBCO格子値）を表示します</div>
+  <div class="sub" id="p-sub">データ：GEBCO Grid（WMS: wms.gebco.net / GEBCO_LATEST 系）。水平解像度は15秒格子（約450m）。格子値は観測そのものではなく、実測・補間を含む格子データです。浅瀬の詳細測量値ではありません。</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function(){
+"use strict";
+var WMS = "https://wms.gebco.net/mapserv?";
+var map = L.map("map", {zoomControl:true}).setView([37.5,138.0], 5);
+
+// 背景地図（海底レイヤーが失敗しても背景は表示する）
+var gsiStd = L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png", {maxZoom:18, attribution:"国土地理院"});
+var gsiPhoto = L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg", {maxZoom:18, attribution:"国土地理院"});
+var baseIsPhoto = false;
+gsiStd.addTo(map);
+
+// GEBCO 水深レイヤー（陰影付き標高）
+var gebco = L.tileLayer.wms(WMS, {layers:"GEBCO_LATEST", format:"image/png", transparent:true, opacity:0.82, version:"1.3.0", attribution:"GEBCO"});
+gebco.addTo(map);
+
+var tileErrCount = 0, tileErrTimer = null;
+function noteTileError(src){
+  tileErrCount++;
+  var el = document.getElementById("tileerr");
+  el.style.display = "block";
+  el.textContent = "水深レイヤーの通信に失敗しています（背景地図のみ表示中）。電波の良い場所で再読み込みしてください。失敗タイル数：" + tileErrCount;
+  if (tileErrTimer) clearTimeout(tileErrTimer);
+  tileErrTimer = setTimeout(function(){ el.style.display="none"; tileErrCount=0; }, 6000);
+}
+gebco.on("tileerror", function(){ noteTileError("gebco"); });
+
+// TID（データ種別）コードの表示名。GEBCO TID grid の区分に基づく概略表示。
+function tidLabel(code){
+  if (code === null || code === undefined || code === "") return "種別不明";
+  var c = parseInt(code, 10);
+  if (c === 0) return "陸地セル";
+  if (c >= 10 && c <= 19) return "実測系データに基づく格子";
+  if (c >= 40 && c <= 49) return "衛星重力等からの推定・補間を含む格子";
+  if (c >= 70 && c <= 79) return "既存格子・編纂データに基づく格子";
+  return "その他の区分（TID " + c + "）";
+}
+
+var marker = null;
+var pMain = document.getElementById("p-main");
+var pSub = document.getElementById("p-sub");
+
+function gfiUrl(layer, latlng){
+  // 中心ピクセルを照会する小さなBBOXで GetFeatureInfo を組む
+  var d = 0.02;
+  var bbox = (latlng.lat - d) + "," + (latlng.lng - d) + "," + (latlng.lat + d) + "," + (latlng.lng + d);
+  return WMS + "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetFeatureInfo&LAYERS=" + layer +
+    "&QUERY_LAYERS=" + layer + "&BBOX=" + bbox + "&WIDTH=101&HEIGHT=101&CRS=EPSG:4326&I=50&J=50&INFO_FORMAT=text/plain";
+}
+function parseValue(text){
+  var m = /value_list\s*=\s*'(-?\d+(?:\.\d+)?)'/.exec(text || "");
+  return m ? parseFloat(m[1]) : null;
+}
+
+map.on("click", function(e){
+  var latlng = e.latlng;
+  if (marker) map.removeLayer(marker);
+  marker = L.marker(latlng).addTo(map);
+  pMain.textContent = "照会中…（" + latlng.lat.toFixed(4) + ", " + latlng.lng.toFixed(4) + "）";
+  pSub.textContent = "GEBCO格子値を取得しています。";
+  var p1 = fetch(gfiUrl("GEBCO_LATEST_2", latlng)).then(function(r){ return r.text(); });
+  var p2 = fetch(gfiUrl("GEBCO_LATEST_TID", latlng)).then(function(r){ return r.text(); }).catch(function(){ return ""; });
+  Promise.all([p1, p2]).then(function(res){
+    var v = parseValue(res[0]);
+    var tid = parseValue(res[1]);
+    if (v === null){
+      pMain.innerHTML = '<span class="err">水深を取得できませんでした（欠測／通信失敗）</span>';
+      pSub.textContent = "この地点の格子値は返りませんでした。欠測として扱い、値は表示しません。";
+      return;
+    }
+    if (v >= 0){
+      pMain.textContent = "陸地（標高 " + Math.round(v) + " m）｜" + latlng.lat.toFixed(4) + ", " + latlng.lng.toFixed(4);
+    } else {
+      pMain.textContent = "水深 約 " + Math.round(-v) + " m（GEBCO格子値）｜" + latlng.lat.toFixed(4) + ", " + latlng.lng.toFixed(4);
+    }
+    pSub.textContent = "種別：" + tidLabel(tid) + "。出典：GEBCO Grid（15秒格子・約450m間隔の格子値で、地点の実測水深ではありません）。浅い場所でも格子の平均化で実際より深く／浅く出ることがあります。航海・安全判断には使えません。";
+  }).catch(function(){
+    pMain.innerHTML = '<span class="err">通信失敗のため水深を表示できません（欠測扱い）</span>';
+    pSub.textContent = "GEBCOの照会サービスへ接続できませんでした。値を推測で補うことはしません。";
+  });
+});
+
+document.getElementById("btn-japan").addEventListener("click", function(){ map.setView([37.5,138.0], 5); });
+document.getElementById("btn-wakasa").addEventListener("click", function(){ map.setView([35.58,135.72], 10); });
+var gebcoOn = true;
+document.getElementById("btn-gebco").addEventListener("click", function(){
+  gebcoOn = !gebcoOn;
+  if (gebcoOn){ gebco.addTo(map); this.textContent = "水深レイヤー ON"; this.classList.add("on"); }
+  else { map.removeLayer(gebco); this.textContent = "水深レイヤー OFF"; this.classList.remove("on"); }
+});
+document.getElementById("btn-base").addEventListener("click", function(){
+  baseIsPhoto = !baseIsPhoto;
+  if (baseIsPhoto){ map.removeLayer(gsiStd); gsiPhoto.addTo(map); gsiPhoto.bringToBack(); this.textContent = "背景：衛星写真"; }
+  else { map.removeLayer(gsiPhoto); gsiStd.addTo(map); gsiStd.bringToBack(); this.textContent = "背景：標準地図"; }
+});
+document.getElementById("btn-info").addEventListener("click", function(){
+  pMain.textContent = "出典・注意";
+  pSub.textContent = "水深データ：GEBCO（General Bathymetric Chart of the Oceans）Grid を WMS（wms.gebco.net）経由で表示・照会。GEBCO_LATEST 系レイヤー（GEBCO_2026 Grid 系）。利用条件：GEBCOのデータは出典明示のうえ利用可能と公表されていますが、航海用ではありません。背景地図：国土地理院タイル（出典明示で利用）。本アプリの水深は約450m格子の値で、港内・岸際の浅瀬詳細（実測点・詳細等深線）は含まれません。取得できない地点は欠測として表示し、架空の水深は出しません。";
+});
+})();
+</script>
+</body>
+</html>
